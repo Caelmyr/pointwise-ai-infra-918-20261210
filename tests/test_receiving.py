@@ -17,9 +17,11 @@ class TestShelfDesk(ShopCase):
         self.assertEqual(self.view('order', order='Patch')['stage'], 'shelved')
         self.assertEqual(self.view('shift', first=13, through=13)['pieces'], 1)
 
-    def test_legal_shortage_is_existing_exact_length_boundary(self):
-        with self.assertRaisesRegex(ValueError, 'must match'):
-            self.return_thread(mm=185)
+    def test_legal_shortage_stays_above_order_minimum(self):
+        with self.assertRaisesRegex(ValueError, 'below the order minimum'):
+            self.return_thread(mm=183)
+        with self.assertRaisesRegex(ValueError, 'exceeds the planned cut'):
+            self.return_thread(mm=191)
         self.assertEqual(self.view('sheet', plan='P')['stage'], 'cut')
         self.assertEqual(self.view('shelf', fibre='Cotton', at=13, minimum=1)['pieces'], [])
         with self.assertRaises(LookupError):
@@ -27,6 +29,25 @@ class TestShelfDesk(ShopCase):
         balance = self.view('balance', spool='A')
         self.assertEqual(balance['awaiting_return_mm'], 190)
         self.assertEqual(balance['trim_mm'], 0)
+
+    def test_trimmed_check_in_records_waste_and_ships_by_actual_length(self):
+        receipt = self.return_thread(mm=185)
+        self.assertEqual((receipt['total_mm'], receipt['trim_mm']), (185, 5))
+        self.assertEqual(self.return_thread(mm=185), receipt)
+        opened = StockDesk(self.path)
+        self.assertEqual(opened.show('receipt', {'check': 'E'}), receipt)
+        self.assertEqual(opened.show('shelf', {'fibre': 'Cotton', 'at': 13, 'minimum': 184})['actual_mm'], 185)
+        balance = self.view('balance', spool='A')
+        self.assertEqual((balance['trim_mm'], balance['free_mm']), (5, 550))
+        self.assertTrue(balance['balanced'])
+        self.assertEqual(self.view('material-flow', spool='A')['difference_mm'], 0)
+        self.assertIn('TRIM 5 mm', self.view('slip', check='E')['lines'])
+        form = dict(pull='Take1', strand='K', order='Patch', bench='Leaves', at=15, minimum=186)
+        with self.assertRaisesRegex(ValueError, 'too short'):
+            self.form('pickup', **form)
+        taken = self.form('pickup', **(form | {'minimum': 184}))
+        self.assertEqual(taken['actual_mm'], 185)
+        self.assertEqual(self.view('shift', first=13, through=13)['trim_mm'], 5)
 
     def test_scanner_surfaces_bad_stickers_before_writing(self):
         scan = self.form('scan-sheet', plan='P', stickers=['K', 'Another', 'Another'])

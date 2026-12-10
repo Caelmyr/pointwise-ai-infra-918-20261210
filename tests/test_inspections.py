@@ -1,3 +1,7 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from threadstock.desk import StockDesk
 from support import ShopCase
 
 
@@ -77,3 +81,72 @@ class TestBenchReports(ShopCase):
         self.assertEqual([x['bench'] for x in earlier['sources']], ['DeskA', 'DeskB'])
         incoming = self.view('incoming', batch='B', generation=1)['bench_reading']
         self.assertEqual([row['raw_mm'] for row in incoming], [200, 200])
+
+
+class TestDerivedClearance(ShopCase):
+    def wear(self):
+        self.marks('West', rows=[mark('EdgeA', bounds=(240, 340)), mark('EdgeC', bounds=(800, 900))])
+        self.marks('East', bench='DeskB', rows=[mark('EdgeB', bounds=(300, 400))])
+
+    def test_union_of_wear_derives_clear_sections(self):
+        self.wear()
+        derived = self.form('derive-map', spool='A', generation=1, registrar='Lin')
+        self.assertEqual(derived['cleared'], [[0, 240], [400, 800], [900, 1000]])
+        self.assertEqual((derived['mark'], derived['registrar']), (1, 'Lin'))
+        self.assertEqual(self.form('derive-map', spool='A', generation=1, registrar='Lin'), derived)
+        free = self.view('free', spool='A')
+        self.assertEqual((free['available'], free['map']), (740, 1))
+        raw, = self.view('inspection', batch='B', generation=1)['raw']
+        self.assertEqual((raw['rows'], raw['marked_mm']), (3, 300))
+
+    def test_sharded_shuffled_and_replayed_uploads_derive_the_same_map(self):
+        rows = [mark('EdgeA', bounds=(240, 340)), mark('EdgeB', bounds=(300, 400)), mark('EdgeC', bounds=(800, 900))]
+        whole_summary = self.marks('Whole', rows=rows)
+        self.assertEqual(self.marks('Whole', rows=rows[::-1]), whole_summary)
+        whole = self.form('derive-map', spool='A', generation=1, registrar='Lin')
+        with TemporaryDirectory() as directory:
+            other = StockDesk(Path(directory) / 'other.sqlite')
+            other.submit('spool', dict(spool='A', batch='B', length=1000, fibre='Cotton', station='North'))
+            for ticket, bench, group in [('Part1', 'DeskA', [rows[2], rows[0]]), ('Part2', 'DeskB', [rows[1]]),
+                                         ('Part3', 'DeskC', [rows[1]])]:
+                other.submit('reading', dict(ticket=ticket, batch='B', bench=bench, generation=1, rows=group))
+            sharded = other.submit('derive-map', dict(spool='A', generation=1, registrar='Lin'))
+            self.assertEqual(sharded['cleared'], whole['cleared'])
+            self.assertEqual(other.show('free', {'spool': 'A'})['available'], 740)
+
+    def test_disputed_highest_revision_blocks_only_that_spool(self):
+        self.form('spool', spool='B2', batch='B', length=400, fibre='Cotton', station='North')
+        self.marks('One', rows=[mark('EdgeA', bounds=(240, 340))])
+        self.marks('Two', bench='DeskB', rows=[mark('EdgeA', bounds=(250, 350)), mark('EdgeB', bounds=(10, 20), spool='B2')])
+        with self.assertRaisesRegex(ValueError, 'dispute'):
+            self.form('derive-map', spool='A', generation=1, registrar='Lin')
+        self.assertIsNone(self.view('free', spool='A')['map'])
+        derived = self.form('derive-map', spool='B2', generation=1, registrar='Lin')
+        self.assertEqual(derived['cleared'], [[0, 10], [20, 400]])
+
+    def test_highest_revision_wins_and_identical_repeats_count_once(self):
+        self.marks('Old', rows=[mark('EdgeA', bounds=(240, 340))])
+        self.marks('New', rows=[mark('EdgeA', revision=2, bounds=(240, 300))])
+        self.marks('Replay', bench='DeskB', rows=[mark('EdgeA', revision=2, bounds=(240, 300))])
+        derived = self.form('derive-map', spool='A', generation=1, registrar='Lin')
+        self.assertEqual(derived['cleared'], [[0, 240], [300, 1000]])
+
+    def test_missing_or_other_generation_evidence_is_rejected(self):
+        self.marks('T1', generation=2)
+        with self.assertRaisesRegex(ValueError, 'no accepted inspection evidence'):
+            self.form('derive-map', spool='A', generation=1, registrar='Lin')
+        self.assertIsNone(self.view('free', spool='A')['map'])
+
+    def test_new_evidence_bumps_version_but_not_under_active_sheet(self):
+        self.marks('One', rows=[mark('EdgeA', bounds=(240, 340))])
+        first = self.form('derive-map', spool='A', generation=1, registrar='Lin')
+        self.assertEqual(first['cleared'], [[0, 240], [340, 1000]])
+        self.demand()
+        self.reserve(cuts=[self.segment(first=0, end=190)])
+        self.marks('Two', rows=[mark('EdgeC', bounds=(800, 900))])
+        with self.assertRaisesRegex(ValueError, 'active cut sheet'):
+            self.form('derive-map', spool='A', generation=1, registrar='Lin')
+        self.form('cancel', plan='P', cutter='Song', at=12, note='Evidence updated')
+        second = self.form('derive-map', spool='A', generation=1, registrar='Lin')
+        self.assertEqual(second['mark'], first['mark'] + 1)
+        self.assertEqual(second['cleared'], [[0, 240], [340, 800], [900, 1000]])

@@ -1,6 +1,6 @@
 from collections import defaultdict
 
-from ..spools import reel
+from ..spools import Range, integer, reference, reel, subtract, verify_map
 from .series import tickets_for
 
 
@@ -63,3 +63,28 @@ def worker_progress(state, spool, generation):
     return {'spool': spool, 'generation': generation, 'accepted_points': len(points),
             'summed_mark_lengths': totals, 'ambiguous_points': unresolved,
             'archived_revisions': archived_revisions, 'source_tickets': source_tickets}
+
+
+def derive_clearance(state, spool, generation, registrar):
+    source = reel(state, spool)
+    reference(registrar, 'registrar')
+    integer(generation, 'generation', 1)
+    status = adjudication(state, source['batch'], generation)
+    blocked = sorted(row['point'] for row in status['disputes'] if row['spool'] == spool)
+    if blocked:
+        raise ValueError('unresolved inspection dispute at: ' + ', '.join(blocked))
+    defects = sorted(Range(*row['variants'][0]['span']) for row in status['readable_points'] if row['spool'] == spool)
+    if not defects:
+        raise ValueError('no accepted inspection evidence for this spool')
+    wear = []
+    for defect in defects:
+        if wear and defect.first <= wear[-1].stop:
+            wear[-1] = Range(wear[-1].first, max(wear[-1].stop, defect.stop))
+        else:
+            wear.append(defect)
+    cleared = [piece.pair() for piece in subtract([Range(0, source['length'])], wear)]
+    previous = state['maps'].get(spool)
+    if previous is not None and previous['cleared'] == cleared:
+        return previous
+    mark = previous['mark'] + 1 if previous is not None else 1
+    return verify_map(state, spool, mark, cleared, registrar)

@@ -9,6 +9,7 @@ INPUTS = {
     'check-in': receiving.check_in, 'pickup': receiving.withdraw, 'reel-basket': spools.receive_reels,
     'orders': orders.submit_promises, 'count': stockroom.mark_count,
     'scan-sheet': receiving.incoming_scan, 'review-pattern': patterns.review,
+    'derive-map': inspections.derive_clearance, 'layout': patterns.layout_default,
 }
 OUTPUTS = {
     'reel': (spools.reel, ''), 'free': (spools.free_sections, ''), 'rack': (spools.rack, ''),

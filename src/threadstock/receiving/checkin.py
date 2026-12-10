@@ -37,13 +37,17 @@ def check_in(state, check, plan, receiver, at, pieces):
         specs = planned[reading['strand']]
         nominal = specs['span'][1] - specs['span'][0]
         material = job(state, specs['order'])
-        if reading['mm'] != nominal:
-            raise ValueError('measured length must match the cut sheet')
+        if reading['mm'] > nominal:
+            raise ValueError('measured length exceeds the planned cut')
+        if reading['mm'] < material['minimum']:
+            raise ValueError('measured length is below the order minimum')
         staged[reading['strand']] = {'strand': reading['strand'], 'mm': reading['mm'], 'fibre': material['fibre'],
                                       'planned': specs['span'], 'spool': specs['spool'], 'order': specs['order'],
-                                      'check': check, 'collection': None, 'shelved_at': at, 'trim_mm': 0}
+                                      'check': check, 'collection': None, 'shelved_at': at,
+                                      'trim_mm': nominal - reading['mm']}
     receipt_code = blake2s(f'{plan}/{check}'.encode(), digest_size=12).hexdigest()
-    receipt = pack | {'receipt': receipt_code, 'total_mm': sum(row['mm'] for row in readings), 'trim_mm': 0}
+    receipt = pack | {'receipt': receipt_code, 'total_mm': sum(row['mm'] for row in readings),
+                      'trim_mm': sum(row['trim_mm'] for row in staged.values())}
     state['offcuts'].update(staged)
     state['receipts'][check] = receipt
     pattern['stage'] = 'returned'

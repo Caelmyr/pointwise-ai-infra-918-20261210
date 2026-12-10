@@ -96,3 +96,55 @@ class TestCutSheets(ShopCase):
         self.assertEqual(planned.count(None), 1)
         self.assertEqual(self.view('floor', batch='B')['held_mm'], 190)
         self.assertEqual(self.view('free', spool='A')['available'], 550)
+
+
+class TestDefaultLayout(ShopCase):
+    def setUp(self):
+        super().setUp()
+        self.clearance()
+
+    def book(self):
+        self.demand('Spine', work='HardCover', nominal=380, minimum=374, due=75)
+        self.demand('PatchA', due=75)
+        self.demand('PatchB', due=75)
+
+    def test_longest_first_layout_keeps_hardcover_and_one_mend(self):
+        self.book()
+        sheet = self.form('layout', plan='P', batch='B', cutter='Song', at=10)
+        self.assertEqual(sheet['waiting_for_stock'], ['PatchB'])
+        spans = {cut['order']: (cut['strand'], cut['span']) for cut in sheet['cuts']}
+        self.assertEqual(spans['Spine'], ('P-Spine', [400, 780]))
+        self.assertEqual(spans['PatchA'], ('P-PatchA', [0, 190]))
+        self.assertEqual(self.form('layout', plan='P', batch='B', cutter='Song', at=10), sheet)
+        self.assertEqual(self.view('free', spool='A')['available'], 170)
+        self.assertEqual(self.view('order', order='PatchB')['stage'], 'waiting')
+        self.cut()
+        pieces = [{'strand': cut['strand'], 'mm': cut['span'][1] - cut['span'][0]} for cut in sheet['cuts']]
+        receipt = self.return_thread(pieces=pieces)
+        self.assertEqual((receipt['total_mm'], receipt['trim_mm']), (570, 0))
+        self.assertTrue(self.view('balance', spool='A')['balanced'])
+
+    def test_layout_never_reuses_a_section_or_strand(self):
+        self.book()
+        self.form('layout', plan='P', batch='B', cutter='Song', at=10)
+        with self.assertRaisesRegex(ValueError, 'unreserved approved'):
+            self.reserve(cuts=[self.segment('S', 'PatchB', 590, 780)], plan='Q')
+        with self.assertRaisesRegex(ValueError, 'sticker already'):
+            self.reserve(cuts=[self.segment('P-Spine', 'PatchB', 780, 970)], plan='Q')
+        self.assertEqual(self.view('floor', batch='B')['held_mm'], 570)
+
+    def test_layout_reports_orders_that_do_not_fit(self):
+        self.clearance(mark=2, cleared=[[0, 240], [260, 500], [510, 730]])
+        self.demand('Spine', work='HardCover', nominal=380, minimum=374, due=75)
+        with self.assertRaisesRegex(ValueError, 'fits'):
+            self.form('layout', plan='P', batch='B', cutter='Song', at=10)
+        with self.assertRaises(LookupError):
+            self.view('sheet', plan='P')
+        self.assertEqual(self.view('order', order='Spine')['stage'], 'waiting')
+
+    def test_layout_needs_waiting_orders_and_matching_fibre(self):
+        with self.assertRaisesRegex(ValueError, 'no waiting orders'):
+            self.form('layout', plan='P', batch='B', cutter='Song', at=10)
+        self.demand('LinenMend', fibre='Linen')
+        with self.assertRaisesRegex(ValueError, 'no waiting orders'):
+            self.form('layout', plan='P', batch='B', cutter='Song', at=10)

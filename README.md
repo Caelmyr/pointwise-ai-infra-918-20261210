@@ -20,8 +20,15 @@ python3 -m threadstock --file var/thread.sqlite apply reading examples/desk-west
 python3 -m threadstock --file var/thread.sqlite apply reading examples/desk-east.json
 python3 -m threadstock --file var/thread.sqlite apply orders examples/orders.json
 python3 -m threadstock --file var/thread.sqlite view inspection batch=R100 generation=7
+python3 -m threadstock --file var/thread.sqlite apply derive-map examples/derive-a.json
+python3 -m threadstock --file var/thread.sqlite apply layout examples/layout-r100.json
+python3 -m threadstock --file var/thread.sqlite apply cut examples/cut-r100.json
+python3 -m threadstock --file var/thread.sqlite apply check-in examples/checkin-r100.json
+python3 -m threadstock --file var/thread.sqlite view receipt check=ReturnA
 python3 -m threadstock --file var/thread.sqlite serve --port 19384
 ```
+
+`derive-map` 用同批有效尺报直接推出该卷可裁图，`layout` 按默认交件做法（长件优先）从有效尺报出一张可执行裁单，无需手抄可裁图和区间。修边签收示例见 `examples/checkin-r100-trim.json`：实收不短于工单下限即可入库，差值按废线单记。
 
 HTTP 以 `POST /write/<表单>` 写入，用 `GET /read/<视图>?字段=值` 查询。`GET /healthz` 返回柜台运行状态。表单、库存字段和坐标格式见 [工坊接入协议](docs/SPEC.md)，数据流见 [工程设计](docs/DESIGN.md)。
 
